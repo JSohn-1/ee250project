@@ -6,8 +6,10 @@ export type Esp32CommandCode =
   | "PAUSE"
   | "PLAY"
   | "LIKED"
-  | "VOLUME"
+  | "VOLUME_UP"
+  | "VOLUME_DOWN"
   | "ALERT"
+  | "ARM"
   | "LLM_INFERRED";
 
 export interface WeatherState {
@@ -55,6 +57,7 @@ export interface GestureEvent {
   confidence: number;
   action: string;
   esp32Command: Esp32CommandCode;
+  ledColor?: string;
   source: EventSource;
   weatherCondition: string;
   trackContext: string;
@@ -68,20 +71,27 @@ export interface GestureEvent {
 export interface Esp32State {
   online: boolean;
   deviceId: string;
+  ip: string | null;
+  tempC: number | null;
   ledState: string;
+  ledColor: string | null;
   lastCommand: Esp32CommandCode | null;
   lastAckCommand: string | null;
   lastAckLatencyMs: number | null;
   lastHeartbeatAt: number | null;
   rssi: number | null;
   uptimeSec: number | null;
+  volume: number | null;
+  lastButtonPressedAt: number | null;
 }
 
 export interface ServiceHealth {
   mqttConnected: boolean;
   mqttUrl: string;
+  mqttTopicPrefix: string;
+  pipelineOnline: boolean;
+  pipelineStatusUpdatedAt: number | null;
   spotifyConnected: boolean;
-  influxConnected: boolean;
   weatherConfigured: boolean;
   llmProvider: string;
   armedMode: boolean;

@@ -417,12 +417,14 @@ body {
   animation: pulseGlow 1.5s ease-in-out 2;
 }
 
-.led-orb[data-pattern="VOLUME"] {
-  background: #f8fafc;
-  box-shadow: 0 0 22px rgba(248, 250, 252, 0.85);
+.led-orb[data-pattern="VOLUME_UP"],
+.led-orb[data-pattern="VOLUME_DOWN"] {
+  background: #f97316;
+  box-shadow: 0 0 22px rgba(249, 115, 22, 0.85);
 }
 
-.led-orb[data-pattern="ALERT"] {
+.led-orb[data-pattern="ALERT"],
+.led-orb[data-pattern="ARM"] {
   background: #ef4444;
   box-shadow: 0 0 28px #ef4444;
   animation: rapidAlert 0.25s linear 8;
@@ -432,6 +434,47 @@ body {
   background: #22d3ee;
   box-shadow: 0 0 28px #22d3ee;
   animation: pulseGlow 1.2s ease-in-out 2;
+}
+
+.led-orb[data-color="white"] {
+  background: #f8fafc;
+  box-shadow: 0 0 24px rgba(248, 250, 252, 0.9);
+}
+
+.led-orb[data-color="pink"] {
+  background: #ec4899;
+  box-shadow: 0 0 26px #ec4899;
+  animation: rapidAlert 0.25s linear 6;
+}
+
+.led-orb[data-color="green"] {
+  background: #22c55e;
+  box-shadow: 0 0 26px #22c55e;
+}
+
+.led-orb[data-color="orange"] {
+  background: #f97316;
+  box-shadow: 0 0 26px #f97316;
+}
+
+.led-orb[data-color="purple"] {
+  background: #a855f7;
+  box-shadow: 0 0 26px #a855f7;
+}
+
+.led-orb[data-color="blue"] {
+  background: #3b82f6;
+  box-shadow: 0 0 26px #3b82f6;
+}
+
+.led-orb[data-color="yellow"] {
+  background: #eab308;
+  box-shadow: 0 0 26px #eab308;
+}
+
+.led-orb[data-color="cyan"] {
+  background: #22d3ee;
+  box-shadow: 0 0 28px #22d3ee;
 }
 
 @keyframes doubleFlash {

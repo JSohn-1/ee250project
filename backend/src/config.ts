@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,10 +11,20 @@ export type LlmProviderMode =
   | "ollama"
   | "mock";
 
+const RESERVED_MQTT_CLIENT_IDS = new Set([
+  "rishir-gesture-pub",
+  "rishir-gesture-sub",
+  "rishir-esp32",
+]);
+
 export interface AppConfig {
   port: number;
   host: string;
   mqttUrl: string;
+  mqttTopicPrefix: string;
+  mqttCommandTopic: string;
+  mqttEsp32StatusTopic: string;
+  mqttEsp32AckTopic: string;
   mqttClientId: string;
   mqttUsername?: string;
   mqttPassword?: string;
@@ -24,6 +35,7 @@ export interface AppConfig {
   confidenceThreshold: number;
   gestureBufferSize: number;
   debounceMs: number;
+  toggleCooldownMs: number;
   spotifyClientId: string;
   spotifyRedirectUri: string;
   spotifyTokenPath: string;
@@ -93,6 +105,19 @@ function optionalString(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function resolveClientId(rawClientId: string | undefined): string {
+  const candidate = rawClientId?.trim();
+  if (candidate && !RESERVED_MQTT_CLIENT_IDS.has(candidate)) {
+    return candidate;
+  }
+  if (candidate && RESERVED_MQTT_CLIENT_IDS.has(candidate)) {
+    console.warn(
+      `[MQTT] Ignoring reserved client ID '${candidate}'; generating a unique rishir-spotify-sub ID instead`,
+    );
+  }
+  return `rishir-spotify-sub-${crypto.randomBytes(4).toString("hex")}`;
+}
+
 export function loadConfig(): AppConfig {
   loadDotEnvFiles();
 
@@ -113,12 +138,27 @@ export function loadConfig(): AppConfig {
   const weatherUnits =
     process.env.WEATHER_UNITS === "metric" ? "metric" : "imperial";
 
+  const rawPrefix = (process.env.MQTT_TOPIC_PREFIX || "rishir")
+    .trim()
+    .replace(/^\/+|\/+$/g, "");
+
+  const cleanPrefix = rawPrefix || "rishir";
+
   const config: AppConfig = {
     port: parseNumber(process.env.PORT, 8080),
     host: process.env.HOST || "0.0.0.0",
-    mqttUrl: process.env.MQTT_URL || process.env.MQTT || "mqtt://localhost:1883",
-    mqttClientId:
-      process.env.MQTT_CLIENT_ID || `gesturesync-backend-${process.pid}`,
+    mqttUrl:
+      process.env.MQTT_URL ||
+      process.env.MQTT ||
+      "mqtt://broker.hivemq.com:1883",
+    mqttTopicPrefix: cleanPrefix,
+    mqttCommandTopic:
+      process.env.MQTT_COMMAND_TOPIC?.trim() || `${cleanPrefix}/gesture/command`,
+    mqttEsp32StatusTopic:
+      process.env.MQTT_ESP32_STATUS_TOPIC?.trim() || `${cleanPrefix}/gesture/status`,
+    mqttEsp32AckTopic:
+      process.env.MQTT_ESP32_ACK_TOPIC?.trim() || `${cleanPrefix}/gesture/ack`,
+    mqttClientId: resolveClientId(process.env.MQTT_CLIENT_ID),
     mqttRejectUnauthorized: process.env.MQTT_REJECT_UNAUTHORIZED !== "false",
     confidenceThreshold: parseNumber(process.env.CONFIDENCE_THRESHOLD, 0.7),
     gestureBufferSize: Math.max(
@@ -126,6 +166,10 @@ export function loadConfig(): AppConfig {
       Math.floor(parseNumber(process.env.GESTURE_BUFFER_SIZE, 5)),
     ),
     debounceMs: Math.max(0, parseNumber(process.env.DEBOUNCE_MS, 1500)),
+    toggleCooldownMs: Math.max(
+      0,
+      parseNumber(process.env.TOGGLE_COOLDOWN_MS, 4000),
+    ),
     spotifyClientId: process.env.SPOTIFY_CLIENT_ID || "",
     spotifyRedirectUri:
       process.env.SPOTIFY_REDIRECT_URI ||

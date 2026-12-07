@@ -77,7 +77,7 @@ export class LlmService {
 
     if (provider !== "mock") {
       try {
-        const result = await this.callProvider(provider, systemPrompt, userPrompt);
+        const result = await this.callProvider(provider, systemPrompt, userPrompt, 32, 0.1);
         rawResponse = result.raw;
         modelName = result.model;
       } catch (err) {
@@ -113,10 +113,12 @@ export class LlmService {
     provider: Exclude<LlmProviderMode, "auto" | "mock">,
     systemPrompt: string,
     userPrompt: string,
+    maxTokens = 32,
+    temperature = 0.1,
   ): Promise<{ raw: string; model: string }> {
     switch (provider) {
       case "gemini":
-        return this.callGemini(systemPrompt, userPrompt);
+        return this.callGemini(systemPrompt, userPrompt, maxTokens, temperature);
       case "groq":
         return this.callOpenAiCompatible(
           "https://api.groq.com/openai/v1/chat/completions",
@@ -124,6 +126,8 @@ export class LlmService {
           this.config.groqModel,
           systemPrompt,
           userPrompt,
+          maxTokens,
+          temperature,
         );
       case "openrouter":
         return this.callOpenAiCompatible(
@@ -132,15 +136,19 @@ export class LlmService {
           this.config.openrouterModel,
           systemPrompt,
           userPrompt,
+          maxTokens,
+          temperature,
         );
       case "ollama":
-        return this.callOllama(systemPrompt, userPrompt);
+        return this.callOllama(systemPrompt, userPrompt, temperature);
     }
   }
 
   private async callGemini(
     systemPrompt: string,
     userPrompt: string,
+    maxTokens = 32,
+    temperature = 0.1,
   ): Promise<{ raw: string; model: string }> {
     if (!this.config.geminiApiKey) {
       throw new Error("GEMINI_API_KEY is not set");
@@ -154,7 +162,7 @@ export class LlmService {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 32 },
+        generationConfig: { temperature, maxOutputTokens: maxTokens },
       }),
       signal: AbortSignal.timeout(10000),
     });
@@ -177,6 +185,8 @@ export class LlmService {
     model: string,
     systemPrompt: string,
     userPrompt: string,
+    maxTokens = 32,
+    temperature = 0.1,
   ): Promise<{ raw: string; model: string }> {
     if (!apiKey) {
       throw new Error(`API key missing for ${endpoint}`);
@@ -189,8 +199,8 @@ export class LlmService {
       },
       body: JSON.stringify({
         model,
-        temperature: 0.1,
-        max_tokens: 32,
+        temperature,
+        max_tokens: maxTokens,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
@@ -214,6 +224,7 @@ export class LlmService {
   private async callOllama(
     systemPrompt: string,
     userPrompt: string,
+    temperature = 0.1,
   ): Promise<{ raw: string; model: string }> {
     const base = this.config.ollamaUrl.replace(/\/$/, "");
     const model = this.config.ollamaModel;
@@ -223,7 +234,7 @@ export class LlmService {
       body: JSON.stringify({
         model,
         stream: false,
-        options: { temperature: 0.1 },
+        options: { temperature },
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
@@ -244,7 +255,7 @@ export class LlmService {
     const joined = seq.join(" ");
     const weather = ctx.weather.condition.toLowerCase();
 
-    if (joined.includes("vol_up") || joined.includes("point_up")) {
+    if (joined.includes("vol_up") || joined.includes("point_up") || joined.includes("one_finger_up")) {
       if (seq.length >= 2 && joined.includes("hold_palm")) {
         return weather.includes("rain") || weather.includes("cloud")
           ? "playlist:focus"
@@ -252,13 +263,13 @@ export class LlmService {
       }
       return "volume_up";
     }
-    if (joined.includes("vol_down") || joined.includes("point_down")) {
+    if (joined.includes("vol_down") || joined.includes("point_down") || joined.includes("thumb_down")) {
       return "volume_down";
     }
-    if (joined.includes("swipe_right") || joined.includes("wave_right")) {
+    if (joined.includes("swipe_right") || joined.includes("wave_right") || joined.includes("thumb_right")) {
       return "next";
     }
-    if (joined.includes("swipe_left") || joined.includes("wave_left")) {
+    if (joined.includes("swipe_left") || joined.includes("wave_left") || joined.includes("thumb_left")) {
       return "previous";
     }
     if (joined.includes("heart") || joined.includes("thumb")) {

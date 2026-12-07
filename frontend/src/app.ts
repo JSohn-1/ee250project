@@ -12,15 +12,17 @@ import type {
 } from "./types.js";
 
 const LED_BEHAVIOR_DESCRIPTIONS: Record<Esp32CommandCode | "IDLE", { desc: string; buzzer: string }> = {
-  IDLE: { desc: "Waiting for MQTT command on gestures/command", buzzer: "Silent" },
-  NEXT: { desc: "Brief double-flash blue", buzzer: "Short chirp x2" },
-  PREVIOUS: { desc: "Brief double-flash blue", buzzer: "Short chirp x2" },
-  PAUSE: { desc: "Single long yellow flash", buzzer: "Soft low tone" },
-  PLAY: { desc: "Single long yellow flash", buzzer: "Soft rising tone" },
-  LIKED: { desc: "Slow green pulse (2s)", buzzer: "Warm chime" },
-  VOLUME: { desc: "White brightness proportional to volume", buzzer: "Soft tick" },
-  ALERT: { desc: "Rapid red flash + buzzer (3s)", buzzer: "ALARM active (3s)" },
-  LLM_INFERRED: { desc: "Cyan pulse — AI inferred intent", buzzer: "Dual AI chime" },
+  IDLE: { desc: "Waiting for MQTT command on rishir/gesture/command", buzzer: "Silent" },
+  NEXT: { desc: "Double-flash blue", buzzer: "Short chirp x2" },
+  PREVIOUS: { desc: "Double-flash blue", buzzer: "Short chirp x2" },
+  PAUSE: { desc: "Long flash red", buzzer: "Soft low tone" },
+  PLAY: { desc: "Double-flash green", buzzer: "Soft rising tone" },
+  LIKED: { desc: "Slow pulse purple", buzzer: "Warm chime" },
+  VOLUME_UP: { desc: "Orange brightness scaled to volume", buzzer: "Soft tick" },
+  VOLUME_DOWN: { desc: "Orange brightness scaled to volume", buzzer: "Soft tick" },
+  ALERT: { desc: "Rapid red flash (alert pattern)", buzzer: "ALARM active (3s)" },
+  ARM: { desc: "Rapid red flash (arm mode)", buzzer: "ALARM active (3s)" },
+  LLM_INFERRED: { desc: "Slow pulse light blue — AI inferred intent", buzzer: "Dual AI chime" },
 };
 
 const WEIRD_GESTURES = ["point_up", "hold_palm", "wave_circle", "pinch_twist", "tilt_wrist"];
@@ -152,6 +154,7 @@ class GestureSyncDashboard {
         if (!this.snapshot) return;
         this.snapshot.spotify = msg.data;
         this.renderSpotify(msg.data);
+        this.renderEsp32(this.snapshot.esp32, msg.data);
         break;
       case "weather_update":
         if (!this.snapshot) return;
@@ -161,7 +164,7 @@ class GestureSyncDashboard {
       case "esp32_status":
         if (!this.snapshot) return;
         this.snapshot.esp32 = msg.data;
-        this.renderEsp32(msg.data);
+        this.renderEsp32(msg.data, this.snapshot.spotify);
         this.renderHealth(this.snapshot.health, msg.data);
         break;
       case "health_update":
@@ -277,6 +280,7 @@ class GestureSyncDashboard {
     this.el("btn-clear-buffer").addEventListener("click", () => {
       this.sendWs({ type: "clear_buffer" });
     });
+
     this.el("btn-spotify-logout").addEventListener("click", async () => {
       await fetch(`${this.backendOrigin}/api/auth/spotify/logout`, { method: "POST" });
       this.showToast("Disconnected Spotify account.");
@@ -288,7 +292,7 @@ class GestureSyncDashboard {
     this.renderHealth(this.snapshot.health, this.snapshot.esp32);
     this.renderSpotify(this.snapshot.spotify);
     this.renderWeather(this.snapshot.weather);
-    this.renderEsp32(this.snapshot.esp32);
+    this.renderEsp32(this.snapshot.esp32, this.snapshot.spotify);
     this.renderThreshold(this.snapshot.config.confidenceThreshold);
     this.renderBuffers(this.snapshot.gestureBuffer, this.snapshot.recentCommands);
     this.renderLlmTrace(this.snapshot.lastLlmTrace);
@@ -304,8 +308,8 @@ class GestureSyncDashboard {
 
   private renderHealth(health: ServiceHealth, esp32: Esp32State): void {
     this.setPill("pill-mqtt", health.mqttConnected ? "MQTT: Connected" : "MQTT: Offline", health.mqttConnected);
+    this.setPill("pill-pipeline", health.pipelineOnline ? "Pipeline: Online" : "Pipeline: Offline", health.pipelineOnline);
     this.setPill("pill-esp32", esp32.online ? "ESP32: Online" : "ESP32: Offline", esp32.online);
-    this.setPill("pill-influx", health.influxConnected ? "InfluxDB: Online" : "InfluxDB: Offline", health.influxConnected);
     this.el("pill-llm").textContent = `LLM: ${health.llmProvider}`;
 
     const armedBadge = this.el("esp32-armed-badge");
@@ -347,24 +351,51 @@ class GestureSyncDashboard {
       `${weather.city} • ${weather.condition} • ${weather.tempF}°F (${weather.source})`;
   }
 
-  private renderEsp32(esp32: Esp32State): void {
-    const pattern = (esp32.lastCommand ?? "IDLE") as Esp32CommandCode | "IDLE";
+  private renderEsp32(esp32: Esp32State, spotify?: SpotifyPlaybackState): void {
+    const music = spotify ?? this.snapshot?.spotify;
+    const syncedPlaybackPattern: Esp32CommandCode | "IDLE" = music
+      ? music.isPlaying
+        ? "PLAY"
+        : "PAUSE"
+      : "IDLE";
+    const pattern = (esp32.lastCommand ?? syncedPlaybackPattern) as Esp32CommandCode | "IDLE";
     const orb = this.el("esp32-led-orb");
     orb.dataset.pattern = "";
+    orb.dataset.color = "";
     void orb.offsetWidth; // trigger CSS animation restart
     orb.dataset.pattern = pattern;
+    if (esp32.ledColor) {
+      orb.dataset.color = esp32.ledColor;
+    }
+
+    const activeVolume = esp32.volume ?? music?.volumePercent ?? null;
+    const musicSummary = music
+      ? `${music.isPlaying ? "▶ Playing" : "⏸ Paused"} • Vol ${activeVolume ?? music.volumePercent}%${music.likedCurrentTrack ? " • ♥ Liked" : ""}`
+      : "Waiting for music state...";
 
     const info = LED_BEHAVIOR_DESCRIPTIONS[pattern] ?? LED_BEHAVIOR_DESCRIPTIONS.IDLE;
-    this.el("esp32-pattern-label").textContent = pattern;
-    this.el("esp32-behavior-desc").textContent = info.desc;
+    this.el("esp32-pattern-label").textContent = esp32.ledColor
+      ? `${pattern} (${esp32.ledColor})`
+      : pattern;
+    this.el("esp32-behavior-desc").textContent = `${info.desc}${music ? ` • ${music.trackName}` : ""}`;
     this.el("esp32-buzzer").textContent = `Buzzer: ${info.buzzer}`;
-    this.el("esp32-device-id").textContent = esp32.deviceId;
-    this.el("esp32-last-cmd").textContent = esp32.lastCommand ?? "—";
-    this.el("esp32-last-ack").textContent = esp32.lastAckCommand
-      ? `${esp32.lastAckCommand} (${esp32.lastAckLatencyMs ?? 0} ms)`
-      : "Waiting...";
+    this.el("esp32-music-sync").textContent = musicSummary;
+    this.el("esp32-last-cmd").textContent = esp32.lastCommand
+      ? `${esp32.lastCommand}${esp32.ledColor ? ` • ${esp32.ledColor}` : ""}`
+      : syncedPlaybackPattern;
+    const ackOrDeviceParts: string[] = [esp32.deviceId];
+    if (esp32.lastAckCommand) {
+      ackOrDeviceParts.push(`ack ${esp32.lastAckCommand} (${esp32.lastAckLatencyMs ?? 0}ms)`);
+    }
+    this.el("esp32-last-ack").textContent = ackOrDeviceParts.join(" • ");
+
+    const telemetryParts: string[] = [];
+    if (esp32.volume !== null) telemetryParts.push(`ESP Vol ${esp32.volume}%`);
+    if (esp32.rssi !== null) telemetryParts.push(`${esp32.rssi} dBm`);
+    if (esp32.uptimeSec !== null) telemetryParts.push(`${esp32.uptimeSec}s`);
+    if (esp32.tempC !== null) telemetryParts.push(`${esp32.tempC.toFixed(1)}°C`);
     this.el("esp32-rssi").textContent =
-      esp32.rssi !== null ? `${esp32.rssi} dBm • ${esp32.uptimeSec ?? 0}s` : "No heartbeat yet";
+      telemetryParts.length > 0 ? telemetryParts.join(" • ") : esp32.online ? "Heartbeat active" : "No heartbeat yet";
   }
 
   private renderThreshold(val: number): void {

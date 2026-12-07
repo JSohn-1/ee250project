@@ -19,20 +19,12 @@
       <div class="status-pills" id="status-pills">
         <span class="pill" id="pill-ws" data-status="off">WS: Connecting</span>
         <span class="pill" id="pill-mqtt" data-status="off">MQTT: Offline</span>
+        <span class="pill" id="pill-pipeline" data-status="off">Pipeline: Offline</span>
         <span class="pill" id="pill-esp32" data-status="off">ESP32: Offline</span>
-        <span class="pill" id="pill-influx" data-status="off">InfluxDB: Offline</span>
         <span class="pill pill-accent" id="pill-llm">LLM: mock</span>
       </div>
 
       <div class="topbar-actions">
-        <a
-          class="btn btn-ghost"
-          href="http://localhost:3001/d/gesturesync-live"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Grafana
-        </a>
         <a
           class="btn btn-spotify"
           id="btn-spotify-login"
@@ -118,20 +110,20 @@
 
         <div class="kv-grid">
           <div class="kv">
-            <span class="label">Device ID</span>
-            <span class="mono" id="esp32-device-id">esp32-s3-devkitc-1</span>
+            <span class="label">Synced Music State</span>
+            <span class="mono" id="esp32-music-sync">▶ Playing • Vol 60%</span>
           </div>
           <div class="kv">
-            <span class="label">Last Command</span>
+            <span class="label">Last Command / Color</span>
             <span class="mono" id="esp32-last-cmd">—</span>
           </div>
           <div class="kv">
-            <span class="label">Last Ack / Latency</span>
-            <span class="mono" id="esp32-last-ack">—</span>
+            <span class="label">Device / Ack</span>
+            <span class="mono" id="esp32-last-ack">Waiting...</span>
           </div>
           <div class="kv">
-            <span class="label">Signal / Uptime</span>
-            <span class="mono" id="esp32-rssi">—</span>
+            <span class="label">ESP32 Telemetry</span>
+            <span class="mono" id="esp32-rssi">No telemetry yet</span>
           </div>
         </div>
       </section>
@@ -148,33 +140,33 @@
         </div>
 
         <p class="muted small">
-          Triggers publish to <code>gestures/detected</code> over MQTT when connected, or run directly in the pipeline.
+          Live gestures arrive on <code>rishir/gesture</code> over MQTT; buttons below simulate locally without spamming the public broker.
         </p>
 
         <div class="gesture-grid">
-          <button class="btn-gesture" data-gesture="swipe_right" data-conf="0.96">
-            <span>👉 Swipe Right</span><small>Next track</small>
+          <button class="btn-gesture" data-gesture="thumb_right" data-conf="0.96">
+            <span>👉 Thumb Right</span><small>Next track (blue)</small>
           </button>
-          <button class="btn-gesture" data-gesture="swipe_left" data-conf="0.95">
-            <span>👈 Swipe Left</span><small>Previous</small>
+          <button class="btn-gesture" data-gesture="thumb_left" data-conf="0.95">
+            <span>👈 Thumb Left</span><small>Previous (purple)</small>
           </button>
           <button class="btn-gesture" data-gesture="open_palm" data-conf="0.94">
-            <span>🖐 Open Palm</span><small>Play / Pause</small>
+            <span>🖐 Open Palm</span><small>Play / Pause (white)</small>
           </button>
           <button class="btn-gesture" data-gesture="thumbs_up" data-conf="0.95">
-            <span>👍 Thumbs Up</span><small>Like track</small>
+            <span>👍 Thumbs Up</span><small>Like track (green)</small>
           </button>
-          <button class="btn-gesture" data-gesture="two_fingers_up" data-conf="0.92">
-            <span>✌️ Fingers Up</span><small>Volume +</small>
+          <button class="btn-gesture" data-gesture="one_finger_up" data-conf="0.92">
+            <span>☝️ One Finger Up</span><small>Volume + (yellow)</small>
           </button>
-          <button class="btn-gesture" data-gesture="two_fingers_down" data-conf="0.91">
-            <span>👇 Fingers Down</span><small>Volume -</small>
+          <button class="btn-gesture" data-gesture="thumb_down" data-conf="0.91">
+            <span>👎 Thumb Down</span><small>Volume - (orange)</small>
           </button>
           <button class="btn-gesture btn-gesture-alert" data-gesture="fist" data-conf="0.97">
-            <span>✊ Fist</span><small>Alert / Arm</small>
+            <span>✊ Fist</span><small>Alert / Arm (pink)</small>
           </button>
           <button class="btn-gesture btn-gesture-llm" id="btn-ambiguous-demo" type="button">
-            <span>✨ Weird Gesture</span><small>Trigger LLM</small>
+            <span>✨ Weird Gesture</span><small>Trigger LLM (cyan)</small>
           </button>
         </div>
 

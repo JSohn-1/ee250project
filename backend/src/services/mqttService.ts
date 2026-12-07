@@ -2,20 +2,52 @@ import fs from "node:fs";
 import mqtt, { type IClientOptions, type MqttClient } from "mqtt";
 import type { AppConfig } from "../config.js";
 import {
-  MQTT_TOPICS,
+  buildMqttTopics,
   type DetectedGesturePayload,
   type Esp32CommandPayload,
   type MQTTListener,
+  type MqttTopicSet,
 } from "../interfaces/mqtt.js";
+
+export function mqttTopicMatches(pattern: string, topic: string): boolean {
+  if (pattern === topic) return true;
+  const patternParts = pattern.split("/");
+  const topicParts = topic.split("/");
+
+  for (let i = 0; i < patternParts.length; i += 1) {
+    const p = patternParts[i];
+    if (p === "#") {
+      return true;
+    }
+    if (i >= topicParts.length) {
+      return false;
+    }
+    if (p !== "+" && p !== topicParts[i]) {
+      return false;
+    }
+  }
+  return patternParts.length === topicParts.length;
+}
 
 export class MqttService {
   private client: MqttClient | null = null;
   private connected = false;
+  private readonly topics: MqttTopicSet;
   private readonly listeners: MQTTListener[] = [];
   private readonly connectionCallbacks: Array<(connected: boolean) => void> =
     [];
 
-  constructor(private readonly config: AppConfig) {}
+  constructor(private readonly config: AppConfig) {
+    this.topics = buildMqttTopics(config.mqttTopicPrefix, {
+      commandTopic: config.mqttCommandTopic,
+      esp32StatusTopic: config.mqttEsp32StatusTopic,
+      esp32AckTopic: config.mqttEsp32AckTopic,
+    });
+  }
+
+  getTopics(): MqttTopicSet {
+    return this.topics;
+  }
 
   isConnected(): boolean {
     return this.connected;
@@ -38,7 +70,8 @@ export class MqttService {
     const options: IClientOptions = {
       clientId: this.config.mqttClientId,
       reconnectPeriod: 3000,
-      connectTimeout: 5000,
+      connectTimeout: 8000,
+      keepalive: 60,
       clean: true,
     };
 
@@ -67,7 +100,9 @@ export class MqttService {
 
     client.on("connect", () => {
       this.setConnected(true);
-      console.log(`[MQTT] Connected to ${this.config.mqttUrl}`);
+      console.log(
+        `[MQTT] Connected to ${this.config.mqttUrl} as ${this.config.mqttClientId}`,
+      );
       this.subscribeRegisteredTopics(client);
     });
 
@@ -90,23 +125,37 @@ export class MqttService {
       console.warn(`[MQTT] Client error: ${err.message}`);
     });
 
-    client.on("message", (topic, payload) => {
+    client.on("message", (topic, payload, packet) => {
+      const retain = Boolean(
+        (packet as { retain?: boolean } | undefined)?.retain,
+      );
       for (const listener of this.listeners) {
-        if (listener.topic === topic) {
-          Promise.resolve(listener.callback(topic, payload)).catch((err) => {
-            console.error(`[MQTT] Listener error on ${topic}:`, err);
-          });
+        if (mqttTopicMatches(listener.topic, topic)) {
+          Promise.resolve(listener.callback(topic, payload, retain)).catch(
+            (err) => {
+              console.error(`[MQTT] Listener error on ${topic}:`, err);
+            },
+          );
         }
       }
     });
   }
 
   publishCommand(payload: Esp32CommandPayload): boolean {
-    return this.publishJson(MQTT_TOPICS.COMMAND, payload, 0);
+    return this.publishJson(this.topics.COMMAND, payload, 0);
   }
 
   publishDetectedGesture(payload: DetectedGesturePayload): boolean {
-    return this.publishJson(MQTT_TOPICS.DETECTED, payload, 0);
+    const label = payload.label ?? payload.gesture ?? "unknown";
+    const wirePayload = {
+      label,
+      confidence: Number(payload.confidence.toFixed(4)),
+      timestamp:
+        payload.timestamp !== undefined
+          ? payload.timestamp
+          : Number((Date.now() / 1000).toFixed(6)),
+    };
+    return this.publishJson(this.topics.GESTURE, wirePayload, 1);
   }
 
   private publishJson(topic: string, data: unknown, qos: 0 | 1): boolean {
