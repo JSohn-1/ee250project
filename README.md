@@ -1,12 +1,18 @@
-# GestureSync — Full-Stack Control Plane & Live Dashboard
+# GestureSync — Full-Stack Control Plane & Dashboard
 
-Full-stack backend and live dashboard for **GestureSync (EE 250L Final Project)**:
-- **MQTT Subscriber (`rishir/#`)**: Connects to `broker.hivemq.com:1883` (configurable) with a unique `rishir-spotify-sub-*` client ID, subscribes to `rishir/gesture/#` (QoS 1) and `rishir/esp32/#`, drops QoS 1 duplicate `(label, timestamp)` deliveries, and converts Unix epoch seconds to milliseconds.
-- **WebSocket** (`/ws`) real-time streaming to the Vanilla HTML/CSS/TypeScript dashboard
-- **Spotify Web API** with OAuth 2.0 PKCE + automatic token refresh (and built-in Simulation Mode when disconnected)
-- **Free LLM Fallback** supporting **Google Gemini**, **Groq**, **OpenRouter**, **Ollama**, and a zero-config context-aware **mock heuristic**
-- **OpenWeatherMap API** refreshed on startup and every 30 minutes (with UI override for demos)
-- **TIG Stack** (`docker-compose.yml` for Mosquitto, InfluxDB v2, and Grafana with a pre-provisioned 5-panel dashboard)
+Full-stack backend and live web dashboard for **GestureSync (EE 250L)**. It bridges a gesture-detection MQTT publisher, Spotify Web API, OpenWeatherMap, a free LLM fallback, and an ESP32-S3 physical feedback node.
+
+For a deep dive into internal data flows, state synchronization, and API schemas, see [ARCHITECTURE.md](file:///home/proep/code/school/ee250/ee250project/ARCHITECTURE.md).
+
+---
+
+## How It Works
+
+1. **MQTT Ingestion**: Subscribes to `rishir/gesture/#` (QoS 1) and `rishir/esp32/#` on `broker.hivemq.com:1883` using a unique `rishir-spotify-sub-*` client ID, deduplicating QoS 1 repeats and normalizing Unix-second timestamps.
+2. **Event Routing & LLM Fallback**: High-confidence gestures map directly to Spotify actions; ambiguous/low-confidence gestures push into a 5-gesture rolling buffer and query an LLM (Gemini, Groq, OpenRouter, Ollama, or local mock heuristic) enriched with the active track and weather.
+3. **Spotify OAuth 2.0 PKCE**: Controls real Spotify playback (`next`, `previous`, `play`/`pause`, `volume`, `liked`, mood playlists) with automatic token refresh, or runs in Simulation Mode when disconnected. External Spotify changes are polled every 10 s and synced back to the ESP32.
+4. **ESP32-S3 Feedback**: Publishes JSON commands (`NEXT`, `PREVIOUS`, `PAUSE`, `PLAY`, `LIKED`, `VOLUME_UP`, `VOLUME_DOWN`, `ALERT`, `LLM_INFERRED`) to `rishir/gesture/command` and tracks heartbeats/acks on `rishir/gesture/status` and `rishir/gesture/ack`.
+5. **Live Dashboard**: Express serves `frontend/` (`Vanilla HTML/CSS/TypeScript` bundled with `esbuild`) and streams real-time state over `/ws`.
 
 ---
 
@@ -16,33 +22,22 @@ Full-stack backend and live dashboard for **GestureSync (EE 250L Final Project)*
 ```bash
 cp .env.example backend/.env
 ```
-Edit `backend/.env` to add optional API keys:
-- **MQTT**: Defaults to `MQTT_URL=mqtt://broker.hivemq.com:1883` and `MQTT_TOPIC_PREFIX=rishir`. Leave `MQTT_CLIENT_ID=` blank so a unique `rishir-spotify-sub-<hex>` ID is generated automatically.
-- **Spotify**: `SPOTIFY_CLIENT_ID` (register `http://127.0.0.1:8080/api/auth/spotify/callback` as a Redirect URI in the Spotify Developer Dashboard, choosing **Web API**).
-- **Free LLM** (pick one, or leave empty for `mock` heuristic):
-  - `GEMINI_API_KEY` (Google AI Studio free tier)
-  - `GROQ_API_KEY` (Groq free tier)
-  - `OPENROUTER_API_KEY` (OpenRouter `:free` models)
-  - `LLM_PROVIDER=ollama` (local Ollama)
-- **OpenWeatherMap**: `OPENWEATHER_API_KEY`
+Edit `backend/.env`:
+- **MQTT**: Defaults to `MQTT_URL=mqtt://broker.hivemq.com:1883` and `MQTT_TOPIC_PREFIX=rishir`. Leave `MQTT_CLIENT_ID=` blank to auto-generate a unique `rishir-spotify-sub-*` ID.
+- **Spotify**: Set `SPOTIFY_CLIENT_ID` and register `http://127.0.0.1:8080/api/auth/spotify/callback` as a Redirect URI (**Web API**) in the Spotify Developer Dashboard.
+- **LLM (optional)**: Set `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `LLM_PROVIDER=ollama` (defaults to built-in `mock` heuristic if unset).
+- **Weather (optional)**: Set `OPENWEATHER_API_KEY` (refreshes on startup and every 30 minutes).
 
-### 2. Build & Run the Full-Stack Server
+### 2. Build & Run
 ```bash
 cd backend
 npm install
 npm run build
 npm run dev
 ```
-Open **`http://127.0.0.1:8080`** in your browser.
+Open **`http://127.0.0.1:8080`**.
 
-### 3. Optional: Start Local Docker TIG + Mosquitto Stack
-```bash
-docker compose up -d
-```
-- **InfluxDB v2**: `http://localhost:8086` (org `gesturesync`, bucket `gesture_events`)
-- **Grafana**: `http://localhost:3001` (admin/gesturesync — preloaded **GestureSync — Live Telemetry** dashboard)
-
-### 4. Run Automated Tests & Typecheck
+### 3. Typecheck & Tests
 ```bash
 cd backend
 npm run typecheck
@@ -51,26 +46,21 @@ npm test
 
 ---
 
-## MQTT IPC Contract (`GestureSync_MQTT_Payloads.md`)
+## MQTT Topics & Gesture Mapping
 
-- **Broker**: `broker.hivemq.com:1883` (plain MQTT, anonymous)
-- **Topic Prefix**: `rishir/` (`MQTT_TOPIC_PREFIX=rishir`)
-
-| Topic | Direction | Format / Notes |
+| Topic | Direction | Payload |
 | --- | --- | --- |
-| `rishir/gesture` | Gesture Pipeline → Backend | QoS 1 JSON: `{"label":"thumbs_up","confidence":0.9974,"timestamp":1796608004.703692}` |
-| `rishir/gesture/status` | Gesture Pipeline → Backend | QoS 1 retained plain text: `online` / `offline` |
-| `rishir/esp32/status` | ESP32-S3 → Backend | Retained plain text: `online` / `offline` |
-| `rishir/esp32/ip`, `temp`, `rssi`, `uptime`, `button` | ESP32-S3 → Backend | Plain text board telemetry |
+| `rishir/gesture` | Pipeline → Backend | `{"label":"thumbs_up","confidence":0.9974,"timestamp":1796608004.703692}` |
+| `rishir/gesture/command` | Backend → ESP32 | `{"command":"LIKED","action":"liked","source":"model","volume":60,...}` |
+| `rishir/gesture/ack` | ESP32 → Backend | `{"command":"LIKED","status":"completed"}` |
+| `rishir/gesture/status` | Pipeline / ESP32 → Backend | `"online"` / `"offline"` or ESP32 JSON heartbeat |
 
-### Gesture Label → Spotify Action & ESP32 LED Color
-
-| `label` | Spotify Action | ESP32 LED Color |
+| `label` | Spotify Action | ESP32 Command |
 | --- | --- | --- |
-| `thumb_right` | Next track | Blue |
-| `thumb_left` | Previous track | Purple |
-| `open_palm` | Pause / Play toggle *(extra toggle cooldown)* | White |
-| `thumbs_up` | Add to Liked Songs | Green |
-| `one_finger_up` | Volume up | Yellow |
-| `thumb_down` | Volume down | Orange |
-| `fist` | Alert / Arm mode *(toggle)* | Pink |
+| `thumb_right` | Next track | `NEXT` |
+| `thumb_left` | Previous track | `PREVIOUS` |
+| `open_palm` | Play / Pause toggle | `PLAY` / `PAUSE` |
+| `thumbs_up` | Add to Liked Songs | `LIKED` |
+| `one_finger_up` | Volume up | `VOLUME_UP` |
+| `thumb_down` | Volume down | `VOLUME_DOWN` |
+| `fist` | Alert / Arm mode | `ALERT` |
