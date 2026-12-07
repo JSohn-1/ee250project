@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.ipynb_checkpoints/
+
+# Downloaded MediaPipe model asset (re-fetched by setup, not hand-authored)
+models/hand_landmarker.task
+
+# ESP32 firmware: Wi-Fi password lives here (copy credentials.h.example)
+esp32/main/credentials.h
+esp32/build/
+esp32/managed_components/
+esp32/dependencies.lock
+esp32/sdkconfig.old
+
+# Large / generated data (rebuild with claude-scripts/convert_hagrid*.py)
+data/gestures_hagrid.csv
+data/gestures_hagrid_negative.csv
+esp32/sdkconfig
