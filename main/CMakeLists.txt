@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "sensor_board.c" "sensor_board.c sensor_board.h"
+    SRCS "sensor_board.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_gpio
