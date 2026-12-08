@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GestureSync — Gesture-Controlled Spotify &amp; IoT Telemetry</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>GestureSync</h1>
+          <p class="subtitle">EE 250L • Gesture-Controlled Spotify + LLM Fallback</p>
+        </div>
+      </div>
+
+      <div class="status-pills" id="status-pills">
+        <span class="pill" id="pill-ws" data-status="off">WS: Connecting</span>
+        <span class="pill" id="pill-mqtt" data-status="off">MQTT: Offline</span>
+        <span class="pill" id="pill-pipeline" data-status="off">Pipeline: Offline</span>
+        <span class="pill" id="pill-esp32" data-status="off">ESP32: Offline</span>
+        <span class="pill pill-accent" id="pill-llm">LLM: mock</span>
+      </div>
+
+      <div class="topbar-actions">
+        <a
+          class="btn btn-spotify"
+          id="btn-spotify-login"
+          href="http://127.0.0.1:8080/api/auth/spotify/login"
+        >
+          Connect Spotify
+        </a>
+        <button class="btn btn-ghost hidden" id="btn-spotify-logout" type="button">
+          Disconnect Spotify
+        </button>
+      </div>
+    </header>
+
+    <div class="toast hidden" id="toast-banner"></div>
+
+    <main class="dashboard-grid">
+      <!-- 1. Now Playing + Weather Context -->
+      <section class="card card-spotify">
+        <div class="card-header">
+          <h2>Spotify Playback &amp; Context</h2>
+          <span class="badge" id="spotify-mode-badge">Simulation Mode</span>
+        </div>
+
+        <div class="player-box">
+          <div class="album-art" id="album-art">
+            <span class="vinyl-icon">♫</span>
+          </div>
+          <div class="track-meta">
+            <div class="track-title" id="track-name">—</div>
+            <div class="track-artist" id="track-artist">—</div>
+            <div class="track-tags">
+              <span class="chip" id="track-context">playlist</span>
+              <span class="chip" id="track-state">Playing</span>
+              <span class="chip hidden" id="track-liked">♥ Liked</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="player-controls">
+          <button class="btn btn-control" data-action="previous" title="Previous track">⏮ Prev</button>
+          <button class="btn btn-primary" data-action="play_pause" id="btn-play-pause">⏯ Play / Pause</button>
+          <button class="btn btn-control" data-action="next" title="Next track">Next ⏭</button>
+          <button class="btn btn-control" data-action="liked" title="Add to Liked Songs">♥ Like</button>
+        </div>
+
+        <div class="volume-row">
+          <button class="btn btn-mini" data-action="volume_down">Vol -</button>
+          <div class="volume-bar-wrap">
+            <div class="volume-bar-fill" id="volume-fill" style="width: 60%"></div>
+          </div>
+          <span class="mono" id="volume-label">60%</span>
+          <button class="btn btn-mini" data-action="volume_up">Vol +</button>
+        </div>
+
+        <div class="weather-bar">
+          <div>
+            <div class="label">Weather Context (LLM Prompt)</div>
+            <div class="weather-main" id="weather-summary">Los Angeles, US • Clear • 72°F</div>
+          </div>
+          <div class="weather-actions">
+            <button class="btn btn-mini" id="btn-weather-rain" type="button">Rainy 58°F</button>
+            <button class="btn btn-mini" id="btn-weather-sun" type="button">Sunny 78°F</button>
+            <button class="btn btn-mini" id="btn-weather-refresh" type="button">↻</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. ESP32-S3 Physical Feedback Node -->
+      <section class="card card-esp32">
+        <div class="card-header">
+          <h2>ESP32-S3 Physical Node</h2>
+          <span class="badge" id="esp32-armed-badge">Disarmed</span>
+        </div>
+
+        <div class="esp32-visual">
+          <div class="led-orb" id="esp32-led-orb" data-pattern="IDLE"></div>
+          <div class="esp32-meta">
+            <div class="led-pattern-title" id="esp32-pattern-label">IDLE</div>
+            <div class="muted" id="esp32-behavior-desc">Waiting for MQTT command on gestures/command</div>
+            <div class="buzzer-pill" id="esp32-buzzer">Buzzer: Silent</div>
+          </div>
+        </div>
+
+        <div class="kv-grid">
+          <div class="kv">
+            <span class="label">Synced Music State</span>
+            <span class="mono" id="esp32-music-sync">▶ Playing • Vol 60%</span>
+          </div>
+          <div class="kv">
+            <span class="label">Last Command / Color</span>
+            <span class="mono" id="esp32-last-cmd">—</span>
+          </div>
+          <div class="kv">
+            <span class="label">Device / Ack</span>
+            <span class="mono" id="esp32-last-ack">Waiting...</span>
+          </div>
+          <div class="kv">
+            <span class="label">ESP32 Telemetry</span>
+            <span class="mono" id="esp32-rssi">No telemetry yet</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Gesture Simulator (MQTT IPC / Pipeline) -->
+      <section class="card card-simulator">
+        <div class="card-header">
+          <h2>Gesture Trigger &amp; Threshold</h2>
+          <div class="threshold-control">
+            <label for="threshold-slider">Threshold:</label>
+            <input id="threshold-slider" type="range" min="0.10" max="0.95" step="0.05" value="0.70" />
+            <span class="mono" id="threshold-value">0.70</span>
+          </div>
+        </div>
+
+        <p class="muted small">
+          Live gestures arrive on <code>rishir/gesture</code> over MQTT; buttons below simulate locally without spamming the public broker.
+        </p>
+
+        <div class="gesture-grid">
+          <button class="btn-gesture" data-gesture="thumb_right" data-conf="0.96">
+            <span>👉 Thumb Right</span><small>Next track (blue)</small>
+          </button>
+          <button class="btn-gesture" data-gesture="thumb_left" data-conf="0.95">
+            <span>👈 Thumb Left</span><small>Previous (purple)</small>
+          </button>
+          <button class="btn-gesture" data-gesture="open_palm" data-conf="0.94">
+            <span>🖐 Open Palm</span><small>Play / Pause (white)</small>
+          </button>
+          <button class="btn-gesture" data-gesture="thumbs_up" data-conf="0.95">
+            <span>👍 Thumbs Up</span><small>Like track (green)</small>
+          </button>
+          <button class="btn-gesture" data-gesture="one_finger_up" data-conf="0.92">
+            <span>☝️ One Finger Up</span><small>Volume + (yellow)</small>
+          </button>
+          <button class="btn-gesture" data-gesture="thumb_down" data-conf="0.91">
+            <span>👎 Thumb Down</span><small>Volume - (orange)</small>
+          </button>
+          <button class="btn-gesture btn-gesture-alert" data-gesture="fist" data-conf="0.97">
+            <span>✊ Fist</span><small>Alert / Arm (pink)</small>
+          </button>
+          <button class="btn-gesture btn-gesture-llm" id="btn-ambiguous-demo" type="button">
+            <span>✨ Weird Gesture</span><small>Trigger LLM (cyan)</small>
+          </button>
+        </div>
+
+        <form class="custom-gesture-form" id="custom-gesture-form">
+          <input
+            type="text"
+            id="custom-gesture-name"
+            value="point_up"
+            placeholder="Custom gesture label (e.g. hold_palm)"
+            required
+          />
+          <div class="conf-input">
+            <label for="custom-gesture-conf">Conf</label>
+            <input id="custom-gesture-conf" type="number" min="0" max="1" step="0.05" value="0.42" />
+          </div>
+          <button class="btn btn-primary" type="submit">Send</button>
+        </form>
+      </section>
+
+      <!-- 4. LLM Fallback & Rolling Buffer Inspector -->
+      <section class="card card-llm">
+        <div class="card-header">
+          <h2>LLM Fallback Inspector</h2>
+          <button class="btn btn-mini" id="btn-clear-buffer" type="button">Clear Buffer</button>
+        </div>
+
+        <div class="buffer-section">
+          <div class="label">Ambiguous Gesture Buffer (Last 5)</div>
+          <div class="chip-row" id="gesture-buffer-chips">
+            <span class="muted small">Empty — send a gesture below threshold</span>
+          </div>
+        </div>
+
+        <div class="buffer-section">
+          <div class="label">Recent Commands</div>
+          <div class="chip-row" id="recent-commands-chips">
+            <span class="muted small">None yet</span>
+          </div>
+        </div>
+
+        <div class="llm-trace-box" id="llm-trace-box">
+          <div class="llm-trace-empty muted">
+            No LLM fallback triggered yet. Try clicking <strong>✨ Weird Gesture</strong> or setting confidence below threshold.
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Live Telemetry & Event Stream -->
+      <section class="card card-events">
+        <div class="card-header">
+          <h2>Live Gesture Telemetry</h2>
+          <div class="stats-bar" id="stats-bar">
+            <span>Total: <strong id="stat-total">0</strong></span>
+            <span>Model: <strong id="stat-model">0</strong></span>
+            <span>LLM: <strong id="stat-llm">0</strong></span>
+            <span>Avg Conf: <strong id="stat-conf">0.00</strong></span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="events-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Gesture</th>
+                <th>Confidence</th>
+                <th>Source</th>
+                <th>Action</th>
+                <th>ESP32 Cmd</th>
+                <th>Weather</th>
+                <th>Latency</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody">
+              <tr>
+                <td colspan="8" class="muted center">Waiting for gesture events...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./dist/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+# Dependencies & builds
+node_modules/
+*/node_modules/
+dist/
+*/dist/
+frontend/dist/
+
+# Environment & secrets
+.env
+*.env.local
+backend/data/
+infra/certs/*.key
+infra/certs/*.crt
+infra/certs/*.csr
+infra/certs/*.srl
+infra/certs/*.pem

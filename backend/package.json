@@ -1,0 +1,32 @@
+{
+  "name": "gesturesync-backend",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "GestureSync backend: MQTT IPC, Spotify PKCE, Free LLM fallback, OpenWeatherMap, InfluxDB, and WebSocket server",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc && npm run build:frontend",
+    "build:backend": "tsc",
+    "build:frontend": "esbuild ../frontend/src/app.ts --bundle --format=esm --target=es2022 --sourcemap --outfile=../frontend/dist/app.js",
+    "typecheck": "tsc --noEmit && tsc -p ../frontend/tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "keywords": ["ee250", "iot", "mqtt", "spotify", "llm", "influxdb"],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "mqtt": "^5.16.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.5.14",
+    "esbuild": "^0.27.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

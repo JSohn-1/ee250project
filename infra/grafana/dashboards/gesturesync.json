@@ -1,0 +1,104 @@
+{
+  "uid": "gesturesync-live",
+  "title": "GestureSync — Live Telemetry",
+  "tags": ["ee250", "gesturesync", "iot", "spotify"],
+  "timezone": "browser",
+  "refresh": "2s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "ESP32-S3 Heartbeat Status",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "influxdb", "uid": "gesturesync-influxdb" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "ONLINE", "color": "green" }, "0": { "text": "OFFLINE", "color": "red" } } }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "noValue": "OFFLINE"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"gesture_events\")\n  |> range(start: -1m)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"esp32_status\" and r[\"_field\"] == \"online\")\n  |> last()"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "piechart",
+      "title": "Model vs. LLM Source Breakdown",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "influxdb", "uid": "gesturesync-influxdb" },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] },
+        "pieType": "donut"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"gesture_events\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"gesture_events\" and r[\"_field\"] == \"confidence\")\n  |> group(columns: [\"source\"])\n  |> count()\n  |> group()"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Top Gestures Used This Session",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "influxdb", "uid": "gesturesync-influxdb" },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"gesture_events\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"gesture_events\" and r[\"_field\"] == \"confidence\")\n  |> group(columns: [\"gesture\"])\n  |> count()\n  |> group()\n  |> sort(columns: [\"_value\"], desc: true)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Live Gesture Event Timeline",
+      "gridPos": { "h": 9, "w": 14, "x": 0, "y": 6 },
+      "datasource": { "type": "influxdb", "uid": "gesturesync-influxdb" },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"gesture_events\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"gesture_events\" and r[\"_field\"] == \"confidence\")\n  |> group(columns: [\"source\"])\n  |> aggregateWindow(every: 10s, fn: count, createEmpty: true)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "histogram",
+      "title": "Confidence Score Distribution",
+      "gridPos": { "h": 9, "w": 10, "x": 14, "y": 6 },
+      "datasource": { "type": "influxdb", "uid": "gesturesync-influxdb" },
+      "options": {
+        "bucketCount": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"gesture_events\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"gesture_events\" and r[\"_field\"] == \"confidence\")"
+        }
+      ]
+    }
+  ]
+}
