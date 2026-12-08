@@ -1,155 +1,217 @@
-# GestureSync: Touchless Music Control (EE 250L)
+# GestureSync: Touchless Music Control
+
+**EE 250L Final Project**
 
 **Team:** Rishi Raja, Jacob Sohn
 
-A webcam detects hand gestures and publishes them over MQTT (`broker.hivemq.com:1883`, topic prefix `rishir`). A backend turns each gesture into a Spotify action and shows it on a live dashboard; an ESP32 flashes its RGB LED for each gesture.
+GestureSync is an end-to-end IoT music controller. A webcam node extracts hand landmarks and classifies seven gestures, a TypeScript backend processes MQTT events and controls Spotify, an ESP32-S3 provides local physical feedback, and a browser dashboard displays the complete system state.
 
-| Folder | Contents |
+## System Overview
+
+```mermaid
+flowchart LR
+    Cam["Webcam"] --> CV["Python CV Pipeline"]
+    CV -->|"MQTT QoS 1<br/>rishir/gesture"| Broker["HiveMQ Public Broker"]
+    CV -->|"Retained status<br/>rishir/gesture/status"| Broker
+    Broker -->|"Gesture/status"| Backend["Node.js / Express Backend"]
+    Backend -->|"REST / OAuth 2.0 PKCE"| Spotify["Spotify Web API"]
+    Backend -->|"Weather / LLM"| Services["OpenWeatherMap / Gemini / Groq"]
+    Backend -->|"MQTT commands"| Broker
+    Broker -->|"Gesture/status"| ESP["ESP32-S3 + WS2812 LED"]
+    Backend <-->|"WebSocket / REST"| Frontend["Browser Dashboard"]
+```
+
+## Nodes
+
+### 1. Laptop / Webcam Node
+
+The Python detector reads a mirrored webcam frame, uses MediaPipe Hand Landmarker to locate 21 hand landmarks, and converts those landmarks into a 42-value feature vector:
+
+- Camera capture is provided by OpenCV.
+- The wrist becomes `(0, 0)` and landmark 9 (middle-finger metacarpophalangeal joint) provides scale normalization.
+- TensorFlow predicts a gesture from the normalized vector.
+- A centroid/OOD guard rejects inputs that are too far from the selected class's training distribution.
+- The model predicts seven gestures or `not_our_gesture`.
+- Low confidence and rejected predictions are not published.
+- Each class has a 1.5-second local cooldown. `--cooldown` changes it and `--threshold` changes the default 0.70 confidence cutoff.
+
+### 2. MQTT Broker
+
+HiveMQ is the public MQTT transport for plain MQTT on port 1883. The shared topic prefix is `rishir/`.
+
+| Topic | Direction | QoS | Format |
+| --- | --- | --- | --- |
+| `rishir/gesture` | Python -> backend and ESP32 | 1 | JSON with `label`, `confidence`, and Unix timestamp |
+| `rishir/gesture/status` | Python -> backend and ESP32 | 1 | Retained plain text: `online` or `offline` |
+| `rishir/esp32/status` | ESP32 -> backend | 1 | Retained plain text: `online` or `offline` |
+| `rishir/gesture/command` | Backend -> subscribers | 0 | JSON backend action payload |
+| `rishir/gesture/ack` | Reserved ESP32 acknowledgement topic | 1 | JSON acknowledgement payload |
+
+The Python publisher provides a retained `online` status and a Last Will `offline` status. Gesture messages are not retained. The backend removes exact QoS duplicates by `(label, timestamp)` and normalizes Unix timestamps to milliseconds.
+
+### 3. TypeScript Backend
+
+The Express backend is the MQTT and external-service central node. It:
+
+- subscribes to gesture, status, ESP32, and acknowledgement topics;
+- validates gesture labels and applies debouncing;
+- maps gestures to Spotify actions;
+- maintains a five-gesture ambiguity buffer;
+- invokes a configured LLM for low-confidence or unknown gestures;
+- falls back to a deterministic local heuristic;
+- exchanges Spotify tokens using OAuth 2.0 Authorization Code with PKCE;
+- polls Spotify every 10 seconds and synchronizes external playback changes;
+- publishes gesture/action JSON to MQTT for dashboard and ESP32 telemetry;
+- serves REST APIs and a WebSocket server at `/ws`; and
+- can optionally write event data to InfluxDB.
+
+Because the Spotify API may have no active playback device, the backend includes a four-track simulation mode that keeps the dashboard, MQTT, and gesture processor usable.
+
+### 4. ESP32-S3 Feedback Node
+
+The ESP32-S3 is a Wi-Fi/MQTT physical node with a WS2812 RGB LED on GPIO 48.
+
+- ESP-IDF v6.0+ initializes NVS, Wi-Fi, ESP-MQTT, and the RMT LED driver.
+- Wi-Fi credentials are configured locally in `esp32/main/credentials.h`.
+- The board subscribes to `rishir/gesture` and `rishir/gesture/status`.
+- Gesture JSON is validated before the label is converted to an RGB color.
+- A FreeRTOS task refreshes the LED every 20 ms.
+- A recognized gesture flashes for 500 ms.
+- The board publishes retained `rishir/esp32/status` and has a retained `offline` MQTT Last Will.
+
+| State | LED |
 | --- | --- |
-| `hand-detection/` | Gesture detector (Python) + ESP32 firmware (C) |
-| `backend/`, `frontend/` | Backend + dashboard (TypeScript) |
+| Connecting to Wi-Fi or MQTT | Blinking cyan |
+| MQTT connected, pipeline offline | Solid red |
+| MQTT connected, pipeline ready | Solid cyan |
+| Recognized gesture | 500 ms gesture color |
 
-Start the parts in any order; they only talk through the MQTT broker.
+The released ESP32 firmware reads raw gesture and pipeline-status topics directly. It does not currently subscribe to backend `rishir/gesture/command` messages or publish acknowledgement events.
 
-## 1. Gesture Detector
+### 5. Browser Dashboard
 
-Requires Python 3.11 and a webcam. Run from `hand-detection/`:
+The frontend is framework-free HTML, CSS, and TypeScript:
+
+- shows Spotify playback, track, liked status, volume, and weather;
+- provides manual playback and weather controls;
+- offers a live gesture confidence threshold and simulated gesture controls;
+- displays the five-item ambiguous gesture buffer and LLM trace;
+- receives real-time updates through WebSocket `/ws`;
+- mirrors ESP32 LED state and music state; and
+- reconnects to the WebSocket automatically.
+
+## Gesture and Action Mapping
+
+| Gesture | Hand pose | Spotify behavior | ESP32 color |
+| --- | --- | --- | --- |
+| `thumb_right` | Thumb extended to the user's right | Next track | Blue |
+| `thumb_left` | Thumb extended to the user's left | Previous track | Purple |
+| `open_palm` | Flat palm, fingers extended | Play/pause | White |
+| `thumbs_up` | Thumb pointing up | Add to Liked Songs | Green |
+| `one_finger_up` | Index finger up | Volume up | Yellow |
+| `thumb_down` | Thumb pointing down | Volume down | Orange |
+| `fist` | Closed fist | Alert command | Pink |
+
+Held gestures can repeat after the applicable cooldown. Open-palm and fist use a four-second backend toggle cooldown; the remaining gestures use 1.5 seconds. LLM fallback can infer a Spotify or playlist action for an uncertain sequence.
+
+## Setup
+
+### Requirements
+
+- Python 3.11+
+- Node.js 20+
+- Webcam
+- ESP32-S3-DevKitC-1
+- ESP-IDF v6.0+
+- Internet access to HiveMQ
+
+### 1. Gesture Detector
 
 ```bash
 cd hand-detection
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+curl -L -o models/hand_landmarker.task \
+  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
 .venv/bin/python src/pipeline.py
 ```
 
-Press `q` in the camera window to quit. The trained model is already in `models/`.
+Use `--camera 1` to select another camera, `--threshold 0.80` to change confidence, or `--cooldown 2.0` to change local repeat suppression. Press `q` to quit.
 
-> **Note:** `thumb_left` and `thumb_right` were trained on one teammate's hand only, so they may be unreliable for other people.
-
-### Hand-Detection Pipeline
-
-The detector runs entirely on the host computer:
-
-1. OpenCV captures and horizontally mirrors the webcam frame, trying camera index `0` and then `1` unless `--camera` is supplied.
-2. MediaPipe Hand Landmarker detects at most one hand and returns 21 3D landmarks.
-3. The pipeline translates the hand so the wrist is at `(0, 0)`, scales it using landmark 9 (middle-finger MCP), and writes 42 features (x/y for all 21 landmarks).
-4. A TensorFlow dense neural network predicts one of eight classes: seven supported gestures plus `not_our_gesture`.
-5. Centroid-distance thresholds act as an out-of-distribution guard. A prediction is rejected when it is too far from its class centroid.
-6. A per-gesture 1.5-second cooldown suppresses repeated detections. The confidence threshold defaults to `0.70` and can be changed with `--threshold`.
-
-The released model is a dense `42 -> 128 -> 64 -> 8` network with ReLU layers and dropout. Training combines team-recorded thumb-side gestures with HaGRID landmark data for the other gestures and negative examples.
-
-The pipeline publishes retained status to `rishir/gesture/status` (`online`/`offline`) and QoS 1 JSON gesture events to `rishir/gesture`:
-
-```json
-{"label":"thumb_right","confidence":0.94,"timestamp":1796608004.703692}
-```
-
-## 2. Backend + Dashboard
-
-Requires Node.js 20+. Run from the repo root:
+### 2. Backend and Dashboard
 
 ```bash
 cp .env.example backend/.env
-```
-
-In `backend/.env`:
-
-| Variable | Purpose |
-| --- | --- |
-| `SPOTIFY_CLIENT_ID` | Required for real Spotify. Register `http://127.0.0.1:8080/api/auth/spotify/callback` as a Redirect URI in the Spotify Developer Dashboard. Without it, the backend runs in Simulation Mode. |
-| `GEMINI_API_KEY` or `GROQ_API_KEY` | Optional, for the LLM fallback |
-| `OPENWEATHER_API_KEY` | Optional, for weather context |
-
-```bash
 cd backend
 npm install
 npm run build
 npm run dev
 ```
 
-Open <http://127.0.0.1:8080> and click **Connect Spotify**. Keep Spotify open and playing on a device. Run tests with `npm test`.
+Open `http://127.0.0.1:8080`.
 
-## 3. ESP32 LED
+Configure `backend/.env`:
 
-Requires an ESP32-S3-DevKitC-1 and ESP-IDF v6.0+. Run from `hand-detection/`:
+| Variable | Purpose |
+| --- | --- |
+| `SPOTIFY_CLIENT_ID` | Enables real Spotify control. Register `http://127.0.0.1:8080/api/auth/spotify/callback` in Spotify's developer dashboard. |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` | Optional LLM provider for ambiguous gestures. |
+| `OLLAMA_URL` | Optional local Ollama provider. |
+| `OPENWEATHER_API_KEY` | Optional live weather context. |
+| `MQTT_URL` | Defaults to `mqtt://broker.hivemq.com:1883`. |
+
+Without Spotify credentials, the backend automatically remains in simulation mode. Run backend tests with:
+
+```bash
+cd backend
+npm test
+```
+
+### 3. ESP32-S3
 
 ```bash
 cd hand-detection
 cp esp32/main/credentials.h.example esp32/main/credentials.h
 ```
 
-Set `WIFI_SSID` and `WIFI_PASSWORD` in `credentials.h` (a 2.4 GHz network with internet). Then:
+Set `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_BROKER_URI`, and `MQTT_USERNAME` in `esp32/main/credentials.h`. The Wi-Fi network must be 2.4 GHz and have internet access.
 
 ```bash
 source ~/.espressif/tools/activate_idf_v6.0.2.sh
 cd esp32
-idf.py build flash monitor
+idf.py build
+idf.py flash monitor
 ```
 
-Add `-p <port>` if needed; `Ctrl-]` exits the monitor.
+Use `idf.py -p <serial-port> flash monitor` when needed. Press `Ctrl-]` to exit the monitor.
 
-### ESP32 Runtime and MQTT
+## Data and Model Training
 
-The firmware initializes NVS, a WS2812 RGB LED on GPIO 48, Wi-Fi, and ESP-MQTT. A 20 ms FreeRTOS indicator task owns the LED. It retries Wi-Fi in the background and continuously refreshes the following state:
+The released TensorFlow model is stored in `hand-detection/models/`. Training is implemented in `hand-detection/notebooks/train_gesture_model.ipynb`.
 
-| LED | Meaning |
-| --- | --- |
-| Blinking cyan | Wi-Fi or MQTT is not connected |
-| Solid red | MQTT is connected, but `rishir/gesture/status` reports the detector offline |
-| Solid cyan | MQTT and detector are both ready |
-| Colored 0.5 s flash | A recognized gesture was received |
+- Team webcam recordings provide `thumb_left` and `thumb_right`.
+- The notebook combines those samples with HaGRID landmark datasets for the other five gestures and negative examples.
+- The feature matrix is 42 columns wide: x and y coordinates for 21 landmarks.
+- An 80/20 stratified split evaluates the dense 128/64-unit classifier.
+- Per-class centroids and 99th-percentile distance thresholds, multiplied by 1.3, reject out-of-distribution poses.
 
-The ESP32 subscribes to `rishir/gesture` and `rishir/gesture/status`. It parses the gesture JSON, maps each label to an RGB color, and flashes the LED for 500 ms; its `rishir/esp32/status` retained status can also be published with last will `"offline"`. The current firmware does not subscribe to backend gesture commands or publish gesture acknowledgements.
+The thumb gestures should be retrained from diverse users and lighting conditions. The current data is from only one teammate and is less reliable for other people.
 
-```text
-Camera pipeline -> rishir/gesture -> ESP32 LED
-                  rishir/gesture/status
-                                  rishir/esp32/status
+To collect additional thumb samples:
+
+```bash
+cd hand-detection
+.venv/bin/python src/collect_data.py --label thumb_left --target 350
+.venv/bin/python src/collect_data.py --label thumb_right --target 350
 ```
 
-## Gestures
+## External Libraries
 
-| Gesture | Spotify action | ESP32 flash |
-| --- | --- | --- |
-| `thumb_right` | Next track | Blue |
-| `thumb_left` | Previous track | Purple |
-| `open_palm` | Play / pause | White |
-| `thumbs_up` | Add to Liked Songs | Green |
-| `one_finger_up` | Volume up | Yellow |
-| `thumb_down` | Volume down | Orange |
-| `fist` | Alert | Pink |
-
-## External Libraries and Services
-
-| Part | Libraries / services |
+| Component | Main libraries and services |
 | --- | --- |
-| Detector | opencv-python, mediapipe 0.10.35, tensorflow, numpy, paho-mqtt 2.x |
-| Backend | express, mqtt (mqtt.js), ws; dev: typescript, tsx, esbuild |
-| ESP32 | ESP-IDF v6.0.2, espressif/mqtt, espressif/cjson (auto-downloaded) |
-| Training | Google Colab (tensorflow, pandas, scikit-learn, matplotlib) |
-| Models / data | MediaPipe Hand Landmarker (Google), HaGRID v2 dataset |
-| Services | HiveMQ public MQTT broker, Spotify Web API, OpenWeatherMap, Gemini / Groq LLM APIs |
-
-## Optional: Retrain the Model
-
-Run from `hand-detection/`:
-
-1. Record thumb data (350 rows each, appended to `data/gestures.csv`):
-
-   ```bash
-   .venv/bin/python src/collect_data.py --label thumb_left
-   .venv/bin/python src/collect_data.py --label thumb_right
-   ```
-
-2. Download and unzip the [HaGRID landmarks](https://rndml-team-cv.obs.ru-moscow-1.hc.sbercloud.ru/datasets/hagrid_v2/annotations_with_landmarks/annotations.zip) (~720 MB) to `~/Downloads/hagrid_annotations`, then build the CSVs:
-
-   ```bash
-   .venv/bin/python claude-scripts/convert_hagrid.py ~/Downloads/hagrid_annotations/annotations data/gestures_hagrid.csv
-   .venv/bin/python claude-scripts/convert_hagrid_negative.py ~/Downloads/hagrid_annotations/annotations data/gestures_hagrid_negative.csv
-   ```
-
-3. Open `notebooks/train_gesture_model.ipynb` in Google Colab, upload the 3 `.csv` files to the Files panel, then **Runtime → Run all**.
-
-4. Unzip the downloaded `gesturesync_models.zip` into `models/` (replace all 4 files).
+| Hand detector | OpenCV, MediaPipe 0.10.35, TensorFlow, NumPy, Paho-MQTT 2.x |
+| Backend | Express 5, mqtt.js 5, WebSocket `ws`, Node fetch |
+| Frontend | Vanilla HTML/CSS/TypeScript, esbuild |
+| ESP32 | ESP-IDF 6.0, esp-mqtt, cJSON, FreeRTOS, RMT/WS2812 |
+| Training | TensorFlow/Keras, pandas, scikit-learn, matplotlib |
+| Cloud services | HiveMQ public broker, Spotify Web API, OpenWeatherMap, Gemini/Groq/OpenRouter/Ollama |

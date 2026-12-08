@@ -33,7 +33,6 @@ export function normalizeTimestampToMs(rawTimestamp: number | undefined): number
   if (typeof rawTimestamp !== "number" || !Number.isFinite(rawTimestamp)) {
     return Date.now();
   }
-  // Unix epoch seconds (e.g. 1796608004.703692) -> convert to milliseconds
   return rawTimestamp < 1e12
     ? Math.round(rawTimestamp * 1000)
     : Math.round(rawTimestamp);
@@ -149,7 +148,6 @@ export class GestureProcessor {
         if (topic === topics.GESTURE) {
           return this.handleMqttGestureMessage(payload);
         }
-        // Ignore outgoing command echo (rishir/gesture/command) and other subtopics
       },
     });
 

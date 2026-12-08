@@ -21,9 +21,7 @@
 
 #include "sensor_board.h"
 
-// --------------------------------------------------
 // Configuration
-// --------------------------------------------------
 
 
 
@@ -63,17 +61,14 @@ static volatile bool mqtt_connected = false;
 static int volume_level = 50;
 static bool mqtt_started = false;
 
-// --------------------------------------------------
 // MQTT TLS certificates
-// --------------------------------------------------
 
 extern const uint8_t ca_cert_pem_start[] asm("_binary_ca_crt_start");
 extern const uint8_t client_cert_pem_start[] asm("_binary_client_crt_start");
 extern const uint8_t client_key_pem_start[] asm("_binary_client_key_start");
 
-// --------------------------------------------------
 // Commands
-// --------------------------------------------------
+
 
 typedef enum {
   CMD_NEXT,
@@ -97,9 +92,7 @@ typedef struct {
 
 static command_type_t parse_command(const char* cmd);
 
-// --------------------------------------------------
 // LED color definitions
-// --------------------------------------------------
 
 typedef struct {
   uint8_t red;
@@ -114,9 +107,7 @@ static const led_color_t COLOR_PURPLE = {255, 0, 255};
 static const led_color_t COLOR_ORANGE = {255, 180, 0};
 static const led_color_t COLOR_LIGHTBLUE = {0, 100, 255};
 
-// --------------------------------------------------
 // PCB LED control (single-color LED using PWM)
-// --------------------------------------------------
 
 static void set_pcb_led(int brightness) {
   if (brightness < 0) {
@@ -134,9 +125,7 @@ static void set_pcb_led(int brightness) {
   pcb_led_on = (brightness > 0);
 }
 
-// --------------------------------------------------
 // Onboard RGB LED control (addressable WS2812 LED)
-// --------------------------------------------------
 
 static void set_rgb_led(uint8_t red, uint8_t green, uint8_t blue) {
   ESP_ERROR_CHECK(led_strip_set_pixel(rgb_led, 0, red, green, blue));
@@ -145,14 +134,12 @@ static void set_rgb_led(uint8_t red, uint8_t green, uint8_t blue) {
   rgb_led_on = (red != 0 || green != 0 || blue != 0);
 }
 
-// --------------------------------------------------
 // Combined LED control
 //
 // The PCB LED is monochrome and only receives brightness.
 // The RGB LED receives the selected color, scaled by brightness.
 // Color selection is made by execute_command(), not by these
 // low-level LED functions.
-// --------------------------------------------------
 
 static void set_led(int brightness, led_color_t color) {
   if (brightness < 0) {
@@ -172,9 +159,7 @@ static void set_led(int brightness, led_color_t color) {
   set_rgb_led(red, green, blue);
 }
 
-// --------------------------------------------------
 // Hardware initialization
-// --------------------------------------------------
 
 static void configure_pcb_led(void) {
   ledc_timer_config_t timer_config = {.speed_mode = LEDC_LOW_SPEED_MODE,
@@ -218,12 +203,10 @@ static void configure_rgb_led(void) {
   ESP_LOGI(TAG, "Onboard RGB LED initialized on GPIO %d", RGB_LED_GPIO);
 }
 
-// --------------------------------------------------
 // LED patterns
 //
 // Each pattern receives a color. Patterns control only
 // brightness and timing; they never choose or overwrite color.
-// --------------------------------------------------
 
 static void double_flash(led_color_t color) {
   for (int i = 0; i < 2; i++) {
@@ -265,9 +248,7 @@ static void alert_pattern(led_color_t color) {
   set_led(0, color);
 }
 
-// --------------------------------------------------
 // Command parser and MQTT JSON handling
-// --------------------------------------------------
 
 static command_type_t parse_command(const char* cmd) {
   if (strcmp(cmd, "NEXT") == 0) return CMD_NEXT;
@@ -339,9 +320,7 @@ static void handle_mqtt_command(const char* payload, int payload_len) {
   cJSON_Delete(root);
 }
 
-// --------------------------------------------------
 // Command execution and acknowledgments
-// --------------------------------------------------
 
 static void publish_acknowledgment(const command_t* cmd) {
   if (!mqtt_connected || mqtt_client == NULL) {
@@ -428,9 +407,7 @@ static void execute_command(command_t cmd) {
   publish_acknowledgment(&cmd);
 }
 
-// --------------------------------------------------
 // MQTT event handler
-// --------------------------------------------------
 
 static void mqtt_event_handler(void* handler_args, esp_event_base_t base,
                                int32_t event_id, void* event_data) {
@@ -484,28 +461,12 @@ static void mqtt_event_handler(void* handler_args, esp_event_base_t base,
   }
 }
 
-// --------------------------------------------------
 // MQTT initialization
-// --------------------------------------------------
 
 static void start_mqtt(void) {
   if (mqtt_started) {
     return;
   }
-
-  // esp_mqtt_client_config_t mqtt_cfg = {
-  //     .broker.address.uri = MQTT_URI,
-  //     .broker.verification.certificate =
-  //         (const char *)ca_cert_pem_start,
-
-  //     // Preserved from the supplied working configuration.
-  //     .broker.verification.skip_cert_common_name_check = true,
-
-  //     .credentials.authentication.certificate =
-  //         (const char *)client_cert_pem_start,
-  //     .credentials.authentication.key =
-  //         (const char *)client_key_pem_start
-  // };
 
   esp_mqtt_client_config_t mqtt_cfg = {
       .broker.address.uri = MQTT_URI,
@@ -531,9 +492,7 @@ static void start_mqtt(void) {
   mqtt_started = true;
 }
 
-// --------------------------------------------------
 // Wi-Fi event handler
-// --------------------------------------------------
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                int32_t event_id, void* event_data) {
@@ -581,9 +540,7 @@ static void configure_wifi(void) {
   ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-// --------------------------------------------------
 // Command processing task
-// --------------------------------------------------
 
 static void command_task(void* arg) {
   (void)arg;
@@ -597,9 +554,7 @@ static void command_task(void* arg) {
   }
 }
 
-// --------------------------------------------------
 // Heartbeat task
-// --------------------------------------------------
 
 static void heartbeat_task(void* arg) {
   (void)arg;
@@ -633,9 +588,7 @@ static void heartbeat_task(void* arg) {
   }
 }
 
-// --------------------------------------------------
 // Main application
-// --------------------------------------------------
 
 void app_main(void) {
   esp_err_t ret = nvs_flash_init();
