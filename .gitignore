@@ -1,0 +1,5 @@
+sdkconfig
+/main/sensor_board.h
+/build/
+/managed_components/
+/.vscode/
