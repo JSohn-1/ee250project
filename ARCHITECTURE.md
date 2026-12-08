@@ -2,7 +2,7 @@
 
 This document describes the internal architecture, data flows, protocols, and implementation details of the **GestureSync** full-stack application (`backend/` and `frontend/`).
 
-> **Scope note:** Computer-vision hand landmark extraction and neural-network gesture classification run in an external publisher process and feed this application via MQTT. This repository implements the event-processing backend, external API integrations, ESP32 feedback dispatcher, and live browser dashboard.
+> **Scope note:** Computer-vision hand landmark extraction and neural-network gesture classification run in `hand-detection/src/pipeline.py`. The Python publisher, TypeScript event-processing backend, ESP32-S3 firmware, external API integrations, and live browser dashboard all communicate through MQTT.
 
 ---
 
@@ -10,16 +10,42 @@ This document describes the internal architecture, data flows, protocols, and im
 
 ```mermaid
 flowchart LR
-    CV["External Gesture Pipeline<br/>(MediaPipe + ANN)"] -->|JSON: rishir/gesture<br/>Status: rishir/gesture/status| Broker["MQTT Broker<br/>(broker.hivemq.com:1883)"]
+    CV["Gesture Pipeline<br/>(OpenCV + MediaPipe + ANN)"] -->|JSON: rishir/gesture<br/>Status: rishir/gesture/status| Broker["MQTT Broker<br/>(broker.hivemq.com:1883)"]
     Broker <-->|Sub: rishir/gesture/#, rishir/esp32/#<br/>Pub: rishir/gesture/command| Backend["Express + TypeScript Backend<br/>(:8080)"]
-    Broker -->|rishir/gesture/command| ESP["ESP32-S3 Node<br/>(LED + Buzzer)"]
-    ESP -->|rishir/gesture/ack<br/>rishir/gesture/status| Broker
+    Broker -->|Sub: rishir/gesture<br/>Sub: rishir/gesture/status| ESP["ESP32-S3 Node<br/>(WS2812 RGB LED)"]
+    ESP -->|rishir/esp32/status| Broker
 
     Backend <-->|OAuth 2.0 PKCE + REST| Spotify["Spotify Web API"]
     Backend <-->|REST Polling / 30m| Weather["OpenWeatherMap API"]
     Backend <-->|Fallback Inference| LLM["Free LLM API<br/>(Gemini / Groq / OpenRouter / Ollama / Mock)"]
     Backend <-->|WebSocket /ws + REST /api| UI["Vanilla TS Dashboard<br/>(frontend/)"]
 ```
+
+### Hand-Detection Edge
+
+The host-side detector is implemented in `hand-detection/` and is the only component that reads the webcam:
+
+1. [capture.py](file:///home/proep/code/school/ee250/ee250project/hand-detection/src/capture.py) opens camera `0`, then `1`, and mirrors each frame horizontally. `--camera` selects an index explicitly.
+2. [landmarks.py](file:///home/proep/code/school/ee250/ee250project/hand-detection/src/landmarks.py) creates a MediaPipe `HandLandmarker` in video mode. It processes at most one hand and returns 21 landmarks, each with x/y/z coordinates.
+3. Landmark coordinates are wrist-relative and scale-normalized using the distance from the wrist to landmark 9 (the middle-finger MCP). The 42 x/y values become the classifier feature vector.
+4. [pipeline.py](file:///home/proep/code/school/ee250/ee250project/hand-detection/src/pipeline.py) loads `model.h5`, `label_classes.npy`, `centroids.npy`, and `ood_thresholds.npy`. The network is a dense `42 -> 128 -> 64 -> 8` TensorFlow model with ReLU and dropout.
+5. Softmax confidence must meet `0.70` by default. In addition, Euclidean distance from the nearest class centroid must satisfy the calibrated out-of-distribution threshold; otherwise the input is marked unrecognized.
+6. A 1.5-second per-gesture cooldown suppresses repeated emissions. `--threshold` and `--cooldown` override the live-inference defaults.
+7. [gesture_output.py](file:///home/proep/code/school/ee250/ee250project/hand-detection/src/gesture_output.py) publishes an accepted label, confidence, and Unix timestamp over Paho MQTT.
+
+Training combines 350-target team recordings for `thumb_left` and `thumb_right` with HaGRID landmarks for `open_palm`, `thumbs_up`, `thumb_down`, `one_finger_up`, and `fist`. HaGRID negative gestures provide `not_our_gesture`. The training notebook stratifies 80/20 train/test data and calculates per-class centroid OOD thresholds with the 99th percentile plus a 1.3 margin.
+
+### ESP32-S3 Feedback Edge
+
+The firmware in [hand-detection/esp32/](file:///home/proep/code/school/ee250/ee250project/hand-detection/esp32) is based on ESP-IDF v6.0 and uses:
+
+- NVS for flash initialization
+- the station Wi-Fi API with exponential reconnect delays
+- the WS2812 RGB LED on GPIO 48 through the RMT peripheral
+- `esp-mqtt` for MQTT over TCP
+- a 20 ms FreeRTOS task to refresh LED state
+
+On connect, the board publishes retained online status to `rishir/esp32/status`, sets a retained MQTT last will to `offline`, and subscribes to `rishir/gesture` and `rishir/gesture/status`. It currently does not subscribe to `rishir/gesture/command` or publish `rishir/gesture/ack`.
 
 ### Runtime Composition ([index.ts](file:///home/proep/code/school/ee250/ee250project/backend/src/index.ts))
 
@@ -71,9 +97,9 @@ sequenceDiagram
         GP->>SP: executeAction(inferredAction)
         GP->>MQTT: rishir/gesture/command {"command": "LLM_INFERRED", ...}
     end
-    MQTT->>ESP: Deliver command (QoS 0)
-    ESP-->>MQTT: rishir/gesture/ack {"command","status":"completed"}
-    MQTT->>GP: Update event ackReceived & ackLatencyMs
+    MQTT->>ESP: Deliver raw gesture + pipeline status (QoS 1)
+    ESP->>ESP: Map label to RGB and flash 500 ms
+    ESP-->>MQTT: rishir/esp32/status "online"
     GP->>WS: Broadcast gesture_event, esp32_status, stats_update
 ```
 
@@ -83,7 +109,7 @@ When Spotify playback is changed outside the dashboard (for example, pausing or 
 
 - `GestureProcessor` maintains a `suppressExternalSync` counter around its own `executeAction()` calls so backend-initiated commands do not trigger duplicate sync events.
 - On the first poll baseline, `esp32.volume` and initial `PLAY`/`PAUSE` state are hydrated in memory without sending an unexpected MQTT command.
-- On subsequent polls, if `isPlaying`, `volumePercent`, or `trackName` changes externally, `handleExternalSpotifyStateChange()` publishes `PLAY`, `PAUSE`, `VOLUME_UP`, `VOLUME_DOWN`, or `NEXT` to `rishir/gesture/command` and broadcasts `esp32_status` over WebSocket so both the physical ESP32 and the dashboard's ESP32 card stay aligned with actual music playback.
+- On subsequent polls, if `isPlaying`, `volumePercent`, or `trackName` changes externally, `handleExternalSpotifyStateChange()` publishes `PLAY`, `PAUSE`, `VOLUME_UP`, `VOLUME_DOWN`, or `NEXT` to `rishir/gesture/command` and broadcasts `esp32_status` over WebSocket. The dashboard reflects the external state; the released firmware remains gesture-driven and does not consume these backend commands.
 
 ---
 
@@ -102,22 +128,23 @@ Configured in [config.ts](file:///home/proep/code/school/ee250/ee250project/back
 | --- | --- | --- | --- | --- |
 | `rishir/gesture` | Pipeline → Backend | 1 | JSON `{"label","confidence","timestamp"}` | Validates against 7 known labels; drops QoS 1 duplicates; converts epoch seconds to ms |
 | `rishir/gesture/status` | Pipeline or ESP32 → Backend | 1 / 0 | Plain text `"online"`/`"offline"` **or** ESP32 JSON heartbeat | Plain text updates `pipelineOnline` (handles retained replay); JSON (`{...}`) updates `esp32` state & volume |
-| `rishir/gesture/command` | Backend → ESP32 | 0 | JSON `{"command","action","source","gesture","ledColor","volume","armed","timestamp"}` | Triggers ESP32 LED + buzzer; ignored on incoming echo |
-| `rishir/gesture/ack` | ESP32 → Backend | 1 | JSON `{"command","status","latencyMs"}` | Matches latest unacknowledged event of that command and records round-trip `ackLatencyMs` |
-| `rishir/esp32/#` | ESP32 → Backend | 0 | Plain text (`status`, `ip`, `temp`, `rssi`, `uptime` ms, `button`) | Updates `Esp32State` telemetry fields (`uptime` converted from ms to sec) |
+| `rishir/gesture/command` | Backend → ESP32 (backend-defined) | 0 | JSON `{"command","action","source","gesture","ledColor","volume","armed","timestamp"}` | The backend publishes commands for dashboard/telemetry; the released ESP32 firmware does not subscribe to this topic |
+| `rishir/gesture/ack` | ESP32 → Backend (reserved by backend) | 1 | JSON `{"command","status","latencyMs"}` | The backend can match an acknowledgement; the released ESP32 firmware does not publish it |
+| `rishir/esp32/status` | ESP32 → Backend | 1 | Plain text `"online"`/`"offline"` | Updates ESP32 availability; the MQTT last will publishes retained `"offline"` |
+| `rishir/esp32/#` | ESP32 or dashboard → Backend | 0 | Plain text or backend state fields | Updates `Esp32State` telemetry fields when such messages are present; the released ESP32 firmware currently publishes only `esp32/status` |
 
 ### 3.3 Gesture Mapping, Debouncing & Toggle Cooldown
 
 | Incoming `label` | Spotify Action | ESP32 `command` | LED Behavior (ESP32 Firmware) | Cooldown |
 | --- | --- | --- | --- | --- |
-| `thumb_right` | `next` | `NEXT` | Blue double-flash | `DEBOUNCE_MS` (1500 ms) |
-| `thumb_left` | `previous` | `PREVIOUS` | Blue double-flash | `DEBOUNCE_MS` (1500 ms) |
-| `open_palm` | `play_pause` | `PLAY` / `PAUSE` | Green double-flash (`PLAY`) / Red long flash (`PAUSE`) | `TOGGLE_COOLDOWN_MS` (4000 ms) |
-| `thumbs_up` | `liked` | `LIKED` | Purple slow pulse | `DEBOUNCE_MS` (1500 ms) |
-| `one_finger_up` | `volume_up` | `VOLUME_UP` | Orange scaled to volume | `DEBOUNCE_MS` (1500 ms) |
-| `thumb_down` | `volume_down` | `VOLUME_DOWN` | Orange scaled to volume | `DEBOUNCE_MS` (1500 ms) |
-| `fist` | `alert` | `ALERT` | Red rapid flash | `TOGGLE_COOLDOWN_MS` (4000 ms) |
-| *(LLM fallback)* | inferred action | `LLM_INFERRED` | Light-blue slow pulse | — |
+| `thumb_right` | `next` | `NEXT` | 500 ms blue flash | `DEBOUNCE_MS` (1500 ms) |
+| `thumb_left` | `previous` | `PREVIOUS` | 500 ms purple flash | `DEBOUNCE_MS` (1500 ms) |
+| `open_palm` | `play_pause` | `PLAY` / `PAUSE` | 500 ms white flash | `TOGGLE_COOLDOWN_MS` (4000 ms) |
+| `thumbs_up` | `liked` | `LIKED` | 500 ms green flash | `DEBOUNCE_MS` (1500 ms) |
+| `one_finger_up` | `volume_up` | `VOLUME_UP` | 500 ms yellow flash | `DEBOUNCE_MS` (1500 ms) |
+| `thumb_down` | `volume_down` | `VOLUME_DOWN` | 500 ms orange flash | `DEBOUNCE_MS` (1500 ms) |
+| `fist` | `alert` | `ALERT` | 500 ms pink flash | `TOGGLE_COOLDOWN_MS` (4000 ms) |
+| *(LLM fallback)* | inferred action | `LLM_INFERRED` | No firmware label mapping | — |
 
 - **Timestamp Normalization**: `normalizeTimestampToMs()` converts Unix epoch seconds (`< 1e12`, e.g. `1796608004.703692`) to integer milliseconds.
 - **QoS 1 Deduplication**: Compares raw `(label, rawTimestamp)` against `lastMqttSeen` before normalization so redelivered QoS 1 frames are dropped exactly once.
@@ -182,7 +209,7 @@ Built with zero runtime frameworks using Vanilla HTML ([index.html](file:///home
 - **Auto-Reconnecting WebSocket**: Connects to `/ws`, hydrates the full `SystemSnapshot` on `init`, and retries every 2 seconds if disconnected.
 - **Dashboard Panels**:
   1. **Spotify Playback & Context**: Track metadata, Play/Pause/Prev/Next/Like/Volume controls, and weather context + quick overrides.
-  2. **ESP32-S3 Physical Node**: Animated RGB LED orb mirroring firmware colors/patterns, live synced music state (`▶ Playing / ⏸ Paused • Vol %`), last command, ack latency, and ESP32 telemetry.
+  2. **ESP32-S3 Physical Node**: Animated RGB LED orb mirroring firmware colors/patterns, live synced music state (`▶ Playing / ⏸ Paused • Vol %`), last command, acknowledgement fields when supplied, and ESP32 telemetry.
   3. **Gesture Trigger & Threshold**: Live `0.10`–`0.95` confidence threshold slider, buttons for all 7 `rishir` labels, an ambiguous-gesture trigger, and a custom gesture/confidence form.
   4. **LLM Fallback Inspector**: Displays the 5-gesture rolling buffer, recent commands, and the full prompt/raw-output trace from the last LLM inference.
   5. **Live Gesture Telemetry**: Session counters (`Total`, `Model`, `LLM`, `Avg Conf`) and a live event table.
